@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- two branches (mine, cloud) joining into one project -->
+  <path d="M16 10 V30 C16 40 32 38 32 48 V56" fill="none" stroke="#2e7d32" stroke-width="5" stroke-linecap="round"/>
+  <path d="M48 10 V30 C48 40 32 38 32 48" fill="none" stroke="#1565c0" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="16" cy="10" r="6" fill="#2e7d32"/>
+  <circle cx="48" cy="10" r="6" fill="#1565c0"/>
+  <rect x="22" y="46" width="20" height="14" rx="3" fill="#f9a825" stroke="#8d6e00" stroke-width="2"/>
+  <path d="M26 53 l4 4 l8 -8" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

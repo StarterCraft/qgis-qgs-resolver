@@ -1,0 +1,19 @@
+[general]
+name=QGS Resolver
+qgisMinimumVersion=3.40
+qgisMaximumVersion=4.99
+description=Merge and compare QGIS projects (.qgs/.qgz) kept in git: silent merge when nothing contradicts, a window like Theme Manager when something does.
+version=0.1.0-alpha
+author=Vladislav Golubev
+email=
+about=QGIS project files do not merge well as text, and .qgz not at all. QGS Resolver merges them element by element (layers, styles, map themes, layouts, layer tree) with a three-way merge. It installs itself in git as a merge driver, mergetool and difftool, so it also works from visual Git clients. When both sides changed the same thing, a window shows what each side did, with Mine / Cloud check boxes and an XML editor for anything else. Default decisions for the map extent and layer visibility (mine or cloud) let most pulls finish silently. The tool also runs outside QGIS (python -m qgs_resolver) with the Python of QGIS.
+tracker=
+repository=
+homepage=
+tags=git,merge,diff,conflict,version control,project,qgs,qgz
+category=Plugins
+icon=icon.svg
+experimental=True
+deprecated=False
+server=False
+hasProcessingProvider=no

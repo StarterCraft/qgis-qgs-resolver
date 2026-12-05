@@ -1,0 +1,8 @@
+- Keep `qgs_resolver/core` free of Qt and QGIS imports: the git merge driver runs it with any Python and must start fast.
+- Run the core tests with plain Python: `python -m unittest discover -s tests`.
+- Run `tests\smoke_qgis.py` and `tests\git_e2e.py` with `"C:\Program Files\QGIS 4.x\bin\python-qgis.bat"`, not plain Python.
+- Set `QT_QPA_FONTDIR=C:/Windows/Fonts` before the smoke test when passing a screenshot folder.
+- Regenerate `tests\data` only with `tests\make_fixtures.py` (QGIS writes the files); the tests expect its scenarios.
+- Add a Russian entry to `_RU` in `core/i18n.py` for every new `tr("...")` string; `python scripts\check_translations.py` lists the missing ones.
+- Never install the git integration globally from a test: use `QGS_RESOLVER_CONFIG` and `gitutil.install(repo)` as `tests\git_e2e.py` does.
+- Install for testing with `.\install.ps1` (junction into the QGIS4 profile); `-Git` also sets up git for all repositories.
