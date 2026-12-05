@@ -311,6 +311,36 @@ class RealWorldNoise(unittest.TestCase):
         self.assertEqual(result.root.find("legend").find("legendgroup").get("open"), "false")
 
 
+    @staticmethod
+    def layer_with(scopes, expanded_type):
+        """A layer with an action (its scopes are a QSet) and an empty expandedLegendNodes option."""
+        type_attr = ' type="{}"'.format(expanded_type) if expanded_type else ""
+        xml = ('<!DOCTYPE qgis PUBLIC \'http://mrcc.com/qgis.dtd\' \'SYSTEM\'>\n<qgis version="4.4.0">\n'
+               ' <layer-tree-group>\n  <layer-tree-layer id="roads_1" name="roads">\n   <customproperties>\n'
+               '    <Option type="Map">\n     <Option name="expandedLegendNodes"{}/>\n    </Option>\n'
+               '   </customproperties>\n  </layer-tree-layer>\n </layer-tree-group>\n'
+               ' <projectlayers>\n  <maplayer>\n   <id>roads_1</id>\n   <layername>roads</layername>\n'
+               '   <attributeactions>\n    <actionsetting name="website" id="{{a1}}">\n{}'
+               '    </actionsetting>\n   </attributeactions>\n  </maplayer>\n </projectlayers>\n</qgis>\n').format(
+                   type_attr, "".join('     <actionScope id="{}"/>\n'.format(scope) for scope in scopes))
+        return xmlio.parse_bytes(xml.encode("utf-8"))
+
+    def test_action_scopes_and_empty_option_type_are_not_changes(self):
+        left = self.layer_with(["Field", "Canvas", "Feature"], None)
+        right = self.layer_with(["Canvas", "Feature", "Field"], "invalid")
+        diff = Session(left, left, right, dict(settings.DEFAULTS), mode=MODE_DIFF).run()
+        self.assertEqual(diff.changes, [])
+        merged = Session(left, right, self.layer_with(["Feature", "Field", "Canvas"], None),
+                         dict(settings.DEFAULTS, visibility="merge")).run()
+        self.assertEqual((merged.conflicts, merged.changes), ([], []))
+
+    def test_a_removed_action_scope_is_still_a_change(self):
+        left = self.layer_with(["Field", "Canvas"], None)
+        right = self.layer_with(["Canvas"], None)
+        diff = Session(left, left, right, dict(settings.DEFAULTS), mode=MODE_DIFF).run()
+        self.assertEqual([(change.kind, change.action) for change in diff.changes], [("element", "removed")])
+
+
 class Attachments(unittest.TestCase):
     def test_side_choice(self):
         mine = dict(settings.DEFAULTS, auxiliary="mine")

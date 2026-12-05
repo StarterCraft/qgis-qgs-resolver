@@ -154,15 +154,18 @@ class Merger:
             category = schema.attr_category(path, tag, name)
             forced = self.forced_side(category)
             values = {"base": bv, "ours": ov, "theirs": tv}
-            if ov == tv:
+            # compared as QGIS means them: type="invalid" and no type are the same empty Option
+            nb, no, nt = (schema.attr_value(tag, name, value) for value in (bv, ov, tv))
+            if no == nt:
                 value = ov
             elif forced is not None:
                 value, dropped = (ov, tv) if forced == OURS else (tv, ov)
-                self.change(path, forced, _action(bv, value), "attr", name, values, policy=dropped != bv)
-            elif b is not None and ov == bv:
+                self.change(path, forced, _action(bv, value), "attr", name, values,
+                            policy=schema.attr_value(tag, name, dropped) != nb)
+            elif b is not None and no == nb:
                 value = tv
                 self.change(path, THEIRS, _action(bv, tv), "attr", name, values)
-            elif b is not None and tv == bv:
+            elif b is not None and nt == nb:
                 value = ov
                 self.change(path, OURS, _action(bv, ov), "attr", name, values)
             else:

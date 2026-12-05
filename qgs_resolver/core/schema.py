@@ -32,6 +32,8 @@ _KEYS_BY_TAG = {
     # sets of legend rule keys: QGIS writes them from a QSet, in a different order on every save
     "checked-legend-node": "@id",
     "expanded-legend-node": "@id",
+    # where a layer action is offered (Field, Canvas, Feature...): also a QSet
+    "actionScope": "@id",
     "relation": "@id",
     "Bookmark": "@id",
     "alias": "@field",
@@ -73,8 +75,18 @@ _VISIBILITY_ATTRS = {
     ("layer-tree-group", "checked"), ("layer-tree-group", "expanded"),
     ("legendlayer", "checked"), ("legendlayer", "open"), ("legendlayer", "showFeatureCount"),
     ("legendgroup", "checked"), ("legendgroup", "open"),
-    ("legendlayerfile", "visible"),
+    ("legendlayerfile", "visible"), ("filegroup", "open"),
 }
+# Attribute values QGIS writes in two ways for the same thing: (tag, attribute) -> {value: canonical}
+_EQUIVALENT = {
+    ("Option", "type"): {"invalid": None},     # an empty value: type="invalid" or no type at all
+}
+
+
+def attr_value(tag, name, value):
+    """``value`` as compared by the merge (the file keeps what QGIS wrote)."""
+    canonical = _EQUIVALENT.get((tag, name))
+    return canonical.get(value, value) if canonical and value is not None else value
 _VISIBILITY_STEPS = {"Option[expandedLegendNodes]"}   # expanded legend items of a layer tree node
 
 
