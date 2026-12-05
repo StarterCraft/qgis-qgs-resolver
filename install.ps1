@@ -25,7 +25,7 @@ if ($Uninstall) {
         (Get-Item $dst).Delete()
         Write-Host "Removed link $dst"
     }
-    Write-Host "Git settings are kept: remove them with 'git config --global --remove-section merge.qgs' (and mergetool.qgs, difftool.qgs, diff.qgs)."
+    Write-Host "Git settings are kept: remove them with 'git config --global --remove-section merge.qgs' (and merge.qgs-attachments, mergetool.qgs, difftool.qgs, diff.qgs)."
     return
 }
 New-Item -ItemType Directory -Force $plugins | Out-Null
