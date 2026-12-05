@@ -10,12 +10,14 @@ cannot express.
 """
 
 import difflib
+import os
 
 from ..core import schema, xmlio
 from ..core.i18n import tr
 from ..core.merge import CLOUD, MINE, OURS, THEIRS, fragment
 from ..core.session import MODE_DIFF
-from .qt import QAction, Qt, QtCore, QtGui, QtWidgets, filter_line_edit, plugin_icon, theme_icon
+from .qt import (QAction, Qt, QtCore, QtGui, QtWidgets, filter_line_edit, plugin_icon, restore_window, save_window,
+                 theme_icon)
 from .xml_editor import CodeEdit, XmlEditorDialog
 
 ROLE = Qt.ItemDataRole.UserRole
@@ -47,12 +49,12 @@ class ResolverDialog(QtWidgets.QDialog):
         self.setWindowIcon(plugin_icon())
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
         self.setSizeGripEnabled(True)
-        self.resize(1250, 820)
         self._rerun = QtCore.QTimer(self)
         self._rerun.setSingleShot(True)
         self._rerun.setInterval(0)
         self._rerun.timeout.connect(self.refresh)
         self._build_ui()
+        restore_window(self, self._window_name(), 1250, 820)
         if self.session.result is None:
             self.session.run()
         self.refresh()
@@ -102,6 +104,8 @@ class ResolverDialog(QtWidgets.QDialog):
         self.banner = QtWidgets.QLabel(self)
         self.banner.setWordWrap(True)
         self.banner.setTextFormat(Qt.TextFormat.RichText)
+        # long paths have no break points: never let them set the window's minimum width
+        self.banner.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         layout.addWidget(self.banner)
 
         # ---- left: entities --------------------------------------------- #
@@ -204,6 +208,7 @@ class ResolverDialog(QtWidgets.QDialog):
 
         self.status = QtWidgets.QLabel(self)
         self.status.setWordWrap(True)
+        self.status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         layout.addWidget(self.status)
 
         # ---- bottom ---------------------------------------------------- #
@@ -247,6 +252,8 @@ class ResolverDialog(QtWidgets.QDialog):
         self._entities = {}
         groups = {}
         for entity in result.entities:
+            if entity.ref.kind == "file" and not entity.conflicts:
+                continue        # save date, author, QGIS version: merged automatically, nothing to look at
             group = groups.get(entity.ref.group)
             if group is None:
                 group = QtWidgets.QTreeWidgetItem(self.entity_tree, [schema.group_label(entity.ref.group)])
@@ -343,17 +350,28 @@ class ResolverDialog(QtWidgets.QDialog):
         self.status.setText(text)
         self._update_banner()
 
+    @staticmethod
+    def _short(name):
+        """File name of a path (git hands over long temporary paths); other labels unchanged."""
+        name = name or ""
+        return os.path.basename(name) if ("/" in name or "\\" in name) else name
+
     def _update_banner(self):
         names = self.session.names
         if self.diff:
             mine_name, cloud_name = self.side_names()
+            left, right = names.get("ours", ""), names.get("theirs", "")
             self.banner.setText("<b>{}</b>: {} &nbsp;⇄&nbsp; <b>{}</b>: {}".format(
-                mine_name, names.get("ours", ""), cloud_name, names.get("theirs", "")))
+                mine_name, self._short(left), cloud_name, self._short(right)))
+            self.banner.setToolTip("{}: {}\n{}: {}".format(mine_name, left, cloud_name, right))
             return
         mine = names.get("ours") if self.session.mine_side == OURS else names.get("theirs")
         cloud = names.get("theirs") if self.session.mine_side == OURS else names.get("ours")
+        output = names.get("output", "")
         text = "<b>{}</b>: {} &nbsp;⇄&nbsp; <b>{}</b>: {} &nbsp;→&nbsp; <b>{}</b>: {}".format(
-            tr("Mine"), mine or "", tr("Cloud"), cloud or "", tr("Result"), names.get("output", ""))
+            tr("Mine"), self._short(mine), tr("Cloud"), self._short(cloud), tr("Result"), self._short(output))
+        self.banner.setToolTip("{}: {}\n{}: {}\n{}: {}".format(tr("Mine"), mine or "", tr("Cloud"), cloud or "",
+                                                              tr("Result"), output))
         if self.session.mine_side == THEIRS:
             text += "<br><i>{}</i>".format(tr("Rebase in progress: your commits are replayed on top of the cloud; "
                                                "«Mine» is your commit, «Cloud» is the upstream branch."))
@@ -548,7 +566,11 @@ class ResolverDialog(QtWidgets.QDialog):
         base, ours, theirs = self.session.elements(path)
         mine, cloud = (ours, theirs) if self.session.mine_side == OURS else (theirs, ours)
         cdata = self.session.ours.cdata_tags
-        texts = {"base": fragment(base, cdata), "mine": fragment(mine, cdata), "cloud": fragment(cloud, cdata)}
+        if len(path) <= 1:      # the project root: its attributes, not the whole file
+            base, mine, cloud = (None if node is None else node.makeelement(node.tag, dict(node.attrib))
+                                 for node in (base, mine, cloud))
+        texts = {key: self._capped(fragment(node, cdata))
+                 for key, node in (("base", base), ("mine", mine), ("cloud", cloud))}
         for key, (_box, edit) in self.xml_panes.items():
             edit.setPlainText(texts[key] or "<!-- {} -->".format(tr("absent on this side")))
         self.xml_title.setText(schema.describe_path(path, 1, self.session.result.layer_names))
@@ -566,6 +588,17 @@ class ResolverDialog(QtWidgets.QDialog):
         for key, marked in (("mine", marked_mine), ("cloud", marked_cloud)):
             if marked:
                 self._scroll_to(self.xml_panes[key][1], marked[0])
+
+    MAX_XML_LINES = 5000
+
+    @classmethod
+    def _capped(cls, text):
+        """A huge element (a whole section of a big project) would freeze the window: show its start."""
+        lines = text.split("\n", cls.MAX_XML_LINES)
+        if len(lines) <= cls.MAX_XML_LINES:
+            return text
+        return "\n".join(lines[:cls.MAX_XML_LINES]) + "\n<!-- {} -->".format(
+            tr("… the rest is not shown: the element is too large."))
 
     @staticmethod
     def _scroll_to(edit, line):
@@ -667,6 +700,13 @@ class ResolverDialog(QtWidgets.QDialog):
     # ================================================================== #
     #  Finish
     # ================================================================== #
+    def _window_name(self):
+        return "compare" if self.diff else "merge"
+
+    def done(self, code):
+        save_window(self, self._window_name())
+        super().done(code)
+
     def save(self):
         unresolved = len(self.session.result.unresolved)
         if unresolved and self.session.final_text is None:

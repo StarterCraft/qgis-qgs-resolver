@@ -76,6 +76,53 @@ def filter_line_edit(parent, placeholder):
     return edit
 
 
+def _window_store():
+    from ..core.settings import config_dir
+    return QtCore.QSettings(os.path.join(config_dir(), "windows.ini"), QtCore.QSettings.Format.IniFormat)
+
+
+def _screen_rect(widget):
+    """Available geometry of the screen the window opens on (its parent's, else the cursor's)."""
+    parent = widget.parentWidget()
+    screen = parent.screen() if parent is not None and parent.isVisible() else None
+    if screen is None:
+        screen = QtGui.QGuiApplication.screenAt(QtGui.QCursor.pos()) or QtGui.QGuiApplication.primaryScreen()
+    return screen.availableGeometry()
+
+
+def fit_to_screen(widget, width, height):
+    """Preferred size, but never larger than 90 % of the screen (Windows scaling makes 1250 px huge)."""
+    area = _screen_rect(widget)
+    width = min(width, int(area.width() * 0.9))
+    height = min(height, int(area.height() * 0.9))
+    widget.resize(width, height)
+    widget.move(area.left() + (area.width() - width) // 2, area.top() + (area.height() - height) // 2)
+
+
+def restore_window(widget, name, width, height):
+    """Size and place of ``name`` from the last run, clamped to the screen; else ``fit_to_screen``."""
+    fit_to_screen(widget, width, height)
+    try:
+        data = _window_store().value(name + "/geometry")
+    except Exception:  # noqa: BLE001 - a broken ini file must not stop the window
+        data = None
+    if not data or not widget.restoreGeometry(data):
+        return
+    area = _screen_rect(widget)
+    frame = widget.frameGeometry()
+    if not area.intersects(frame) or frame.width() > area.width() or frame.height() > area.height():
+        fit_to_screen(widget, width, height)       # saved on a screen that is gone or smaller
+
+
+def save_window(widget, name):
+    try:
+        store = _window_store()
+        store.setValue(name + "/geometry", widget.saveGeometry())
+        store.sync()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def application(argv):
     """The QApplication of the external tool (QgsApplication when QGIS is there, for its icons)."""
     app = QtWidgets.QApplication.instance()

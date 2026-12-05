@@ -205,6 +205,7 @@ _RU = {
     "{0}: changed on both sides, took «{1}» (attachments setting).":
         "{0}: изменён с обеих сторон, взят «{1}» (настройка вложений).",
     "{0}: took «{1}».": "{0}: взят «{1}».",
+    "… the rest is not shown: the element is too large.": "… остальное не показано: элемент слишком большой.",
     "{0}: Git LFS could not provide the file: {1}": "{0}: Git LFS не выдал файл: {1}",
     "{0}: Git LFS could not store the result: {1}": "{0}: Git LFS не сохранил результат: {1}",
     "Extent and check boxes are personal view state: with «Keep mine» your map does not jump after a pull. Layers, "

@@ -8,7 +8,7 @@ import re
 
 from ..core import xmlio
 from ..core.i18n import tr
-from .qt import QAction, QShortcut, Qt, QtCore, QtGui, QtWidgets, theme_icon
+from .qt import QAction, QShortcut, Qt, QtCore, QtGui, QtWidgets, fit_to_screen, theme_icon
 
 CONFLICT_MARKER = re.compile(r"^(<{7}|={7}|>{7})( |$)", re.MULTILINE)
 
@@ -132,7 +132,7 @@ class XmlEditorDialog(QtWidgets.QDialog):
         self.setWindowTitle(title)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
         self.setSizeGripEnabled(True)
-        self.resize(1000, 700)
+        fit_to_screen(self, 1000, 700)
         self.fragment = fragment
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
