@@ -59,6 +59,12 @@ class SettingsDialog(QtWidgets.QDialog):
         self.repair = QtWidgets.QCheckBox(tr("Repair references to removed layers after merging"), behaviour)
         self.repair.setChecked(values["repair"])
         box.addWidget(self.repair)
+        self.appearance = QtWidgets.QCheckBox(tr("Windows opened by git look like QGIS (its interface theme)"),
+                                              behaviour)
+        self.appearance.setChecked(values["appearance"] == "qgis")
+        self.appearance.setToolTip(tr("QGIS saves its theme (colours, style, font) each time the plugin starts. "
+                                      "Off: the system look. A stylesheet can also be given with --stylesheet."))
+        box.addWidget(self.appearance)
         row = QtWidgets.QHBoxLayout()
         row.addWidget(QtWidgets.QLabel(tr("Language:"), behaviour))
         self.language = self._combo(values["language"], [("auto", tr("Like QGIS / the system")),
@@ -117,6 +123,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.silent.setChecked(defaults["silent"])
         self.driver_gui.setChecked(defaults["driver_gui"])
         self.repair.setChecked(defaults["repair"])
+        self.appearance.setChecked(defaults["appearance"] == "qgis")
 
     def values(self):
         return {
@@ -124,6 +131,7 @@ class SettingsDialog(QtWidgets.QDialog):
             "other": self.other.currentData(), "auxiliary": self.auxiliary.currentData(),
             "language": self.language.currentData(), "silent": self.silent.isChecked(),
             "driver_gui": self.driver_gui.isChecked(), "repair": self.repair.isChecked(),
+            "appearance": "qgis" if self.appearance.isChecked() else "system",
         }
 
     def accept(self):

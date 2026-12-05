@@ -63,8 +63,14 @@ class Document:
 # --------------------------------------------------------------------------- #
 #  Parsing
 # --------------------------------------------------------------------------- #
-def parse_text(text, source=""):
-    """Parse project XML text into a Document. Raises XmlError."""
+_CHUNK = 1 << 20
+
+
+def parse_text(text, source="", progress=None):
+    """Parse project XML text into a Document. Raises XmlError.
+
+    ``progress(fraction)`` is called while parsing (big projects take seconds).
+    """
     if text.startswith(BOM):
         text = text[1:]
     if not text.strip():
@@ -112,7 +118,12 @@ def parse_text(text, source=""):
     parser.CharacterDataHandler = data
     parser.StartCdataSectionHandler = cdata
     try:
-        parser.Parse(raw, True)
+        if progress is None:
+            parser.Parse(raw, True)
+        else:
+            for offset in range(0, len(raw), _CHUNK):
+                parser.Parse(raw[offset:offset + _CHUNK], offset + _CHUNK >= len(raw))
+                progress(min(1.0, (offset + _CHUNK) / len(raw)))
     except expat.ExpatError as error:
         message = expat.ErrorString(error.code)
         raise XmlError(message[:1].upper() + message[1:], error.lineno, error.offset + 1, text, source) from None
@@ -121,7 +132,7 @@ def parse_text(text, source=""):
     return Document(root_holder[0], prolog, newline, cdata_tags=cdata_tags)
 
 
-def parse_bytes(data, source=""):
+def parse_bytes(data, source="", progress=None):
     """Parse a .qgs or a .qgz (detected by content: git temp files have no extension)."""
     if data.startswith(ZIP_MAGIC):
         try:
@@ -132,11 +143,11 @@ def parse_bytes(data, source=""):
         if not names:
             raise XmlError("The .qgz archive contains no .qgs project", source=source)
         members = {name: archive.read(name) for name in archive.namelist() if name != names[0]}
-        document = parse_text(decode(archive.read(names[0])), source)
+        document = parse_text(decode(archive.read(names[0])), source, progress)
         document.archive = members
         document.qgs_name = names[0]
         return document
-    return parse_text(decode(data), source)
+    return parse_text(decode(data), source, progress)
 
 
 def decode(data):

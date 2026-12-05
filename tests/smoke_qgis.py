@@ -56,6 +56,19 @@ def make_session(scenario, mode="merge", **overrides):
     return Session(*docs, values, names=names)
 
 
+def open_dialog(session, **options):
+    """The window opens at once; the merge runs in the background: wait for the content."""
+    import time
+    dialog = ResolverDialog(session, **options)
+    dialog.show()
+    deadline = time.time() + 60
+    while dialog._loading is not None and time.time() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    app.processEvents()
+    return dialog
+
+
 # ---- 1. merged projects load in QGIS ------------------------------------------ #
 for scenario in ("clean", "conflict", "view"):
     session = make_session(scenario)
@@ -85,9 +98,7 @@ for scenario in ("clean", "conflict", "view"):
 
 # ---- 2. the window --------------------------------------------------------- #
 session = make_session("conflict")
-dialog = ResolverDialog(session)
-dialog.show()
-app.processEvents()
+dialog = open_dialog(session)
 check(len(session.result.unresolved) == 1, "window: one conflict to decide")
 current = dialog.entity_tree.selectedItems()
 check(bool(current) and "buildings" in current[0].text(0), "window: opens on the layer to decide")
@@ -122,9 +133,7 @@ check(not session.result.unresolved, "window: taking the whole layer from the cl
 dialog.close()
 
 # view scenario: kept by policy
-view = ResolverDialog(make_session("view"))
-view.show()
-app.processEvents()
+view = open_dialog(make_session("view"))
 view.show_mode.setCurrentIndex(0)
 for item in view._iter_entity_items():
     if item.data(0, Qt.ItemDataRole.UserRole) == "section:layer-tree-group":
@@ -134,12 +143,68 @@ shot(view, "3-view-policies")
 view.close()
 
 # diff
-diff = ResolverDialog(make_session("clean", MODE_DIFF))
-diff.show()
-app.processEvents()
+diff = open_dialog(make_session("clean", MODE_DIFF))
 check(diff.entity_tree.topLevelItemCount() >= 3, "diff window lists the groups")
 shot(diff, "4-diff")
 diff.close()
+
+# deferred: the window shows progress first, then reads the versions in the background
+def raw(scenario, name):
+    with open(os.path.join(DATA, scenario, name + ".qgs"), "rb") as handle:
+        return handle.read()
+
+
+deferred = Session.deferred({"base": raw("clean", "base"), "ours": raw("clean", "mine"),
+                             "theirs": raw("clean", "cloud")}, dict(settings.DEFAULTS))
+waiting = ResolverDialog(deferred)
+waiting.show()
+app.processEvents()
+check(waiting._loading is not None and waiting._loading.isVisible(), "deferred: the window shows progress first")
+waiting.close()
+deferred = Session.deferred({"base": raw("clean", "base"), "ours": raw("clean", "mine"),
+                             "theirs": raw("clean", "cloud")}, dict(settings.DEFAULTS))
+loaded = open_dialog(deferred)
+check(loaded._loading is None and deferred.result is not None and loaded.entity_tree.topLevelItemCount() >= 2,
+      "deferred: content shown once read")
+loaded.close()
+broken = raw("clean", "mine").replace(b"</qgis>", b"")
+fixed = []
+
+
+def fixer(data, name, parent, error):
+    fixed.append(name)
+    return xmlio.parse_bytes(raw("clean", "mine"))
+
+
+repaired = open_dialog(Session.deferred({"base": raw("clean", "base"), "ours": broken,
+                                         "theirs": raw("clean", "cloud")}, dict(settings.DEFAULTS)), fixer=fixer)
+check(len(fixed) == 1 and repaired.session.result is not None,
+      "deferred: a broken version goes to the fixer ({})".format(fixed))
+repaired.close()
+clean = open_dialog(Session.deferred({"base": raw("clean", "base"), "ours": raw("clean", "mine"),
+                                      "theirs": raw("clean", "cloud")}, dict(settings.DEFAULTS)),
+                    accept_when_clean=True)
+app.processEvents()
+check(clean.result() == 1, "deferred: nothing to decide closes the mergetool window by itself")
+
+# ---- the look of QGIS for the external tool ---------------------------------- #
+from qgs_resolver.ui import qt as qt_module  # noqa: E402
+
+app.setStyleSheet("QLabel { color: #ff0000; }")
+check(qt_module.export_qgis_theme(), "theme: QGIS look saved")
+app.setStyleSheet("")
+qt_module.apply_appearance(app)
+check(app.styleSheet() == "QLabel { color: #ff0000; }", "theme: saved look applied to the tool")
+sheet_dir = tempfile.mkdtemp()
+with open(os.path.join(sheet_dir, "my.qss"), "w", encoding="utf-8") as handle:
+    handle.write('QCheckBox::indicator { image: url(icons/box.svg); } QLabel { background: url(":/x.svg"); }')
+os.environ[qt_module.STYLESHEET_ENV] = os.path.join(sheet_dir, "my.qss")
+qt_module.apply_appearance(app)
+del os.environ[qt_module.STYLESHEET_ENV]
+expected = 'url("{}/icons/box.svg")'.format(sheet_dir.replace("\\", "/"))
+check(expected in app.styleSheet() and 'url(":/x.svg")' in app.styleSheet(),
+      "theme: --stylesheet with relative images ({})".format(app.styleSheet()[:90]))
+app.setStyleSheet("")
 
 # ---- 3. dialogs ---------------------------------------------------------------- #
 settings_dialog = SettingsDialog(dict(settings.DEFAULTS))
@@ -168,6 +233,7 @@ editor.close()
 
 class FakeIface(QObject):
     projectRead = pyqtSignal()
+    initializationCompleted = pyqtSignal()
 
     def __init__(self):
         super().__init__()

@@ -206,6 +206,15 @@ _RU = {
         "{0}: изменён с обеих сторон, взят «{1}» (настройка вложений).",
     "{0}: took «{1}».": "{0}: взят «{1}».",
     "… the rest is not shown: the element is too large.": "… остальное не показано: элемент слишком большой.",
+    "Loading QGIS components…": "Загрузка компонентов QGIS…",
+    "Comparing the versions…": "Сравнение версий…",
+    "Merging the versions…": "Слияние версий…",
+    "Reading «{0}»…": "Чтение версии «{0}»…",
+    "Windows opened by git look like QGIS (its interface theme)": "Окна, которые открывает git, оформлены как QGIS (тема интерфейса)",
+    "QGIS saves its theme (colours, style, font) each time the plugin starts. Off: the system look. A stylesheet can "
+    "also be given with --stylesheet.":
+        "QGIS сохраняет свою тему (цвета, стиль, шрифт) при каждом запуске плагина. Если выключено — системное "
+        "оформление. Таблицу стилей можно передать и явно: --stylesheet.",
     "{0}: Git LFS could not provide the file: {1}": "{0}: Git LFS не выдал файл: {1}",
     "{0}: Git LFS could not store the result: {1}": "{0}: Git LFS не сохранил результат: {1}",
     "Extent and check boxes are personal view state: with «Keep mine» your map does not jump after a pull. Layers, "

@@ -341,6 +341,50 @@ class RealWorldNoise(unittest.TestCase):
         self.assertEqual([(change.kind, change.action) for change in diff.changes], [("element", "removed")])
 
 
+class DeferredSession(unittest.TestCase):
+    """The window opens first: versions are read later, with progress, possibly from git."""
+
+    @staticmethod
+    def data(name):
+        with open(os.path.join(DATA, "clean", name + ".qgs"), "rb") as handle:
+            return handle.read()
+
+    def test_load_reads_merges_and_reports_progress(self):
+        calls = []
+        session = Session.deferred({"base": lambda: self.data("base"), "ours": self.data("mine"),
+                                    "theirs": self.data("cloud")}, dict(settings.DEFAULTS))
+        self.assertEqual(session.pending(), ["base", "ours", "theirs"])
+        result = session.load(lambda key, fraction: calls.append((key, fraction)))
+        self.assertEqual(session.pending(), [])
+        self.assertEqual(result.conflicts, [])
+        self.assertEqual([key for key, _ in calls if _ == 0.0], ["base", "ours", "theirs"])
+        self.assertIn(("theirs", 1.0), calls)
+        self.assertEqual(calls[-1], ("merge", None))
+
+    def test_same_bytes_parsed_once(self):
+        left = self.data("mine")
+        session = Session.deferred({"base": left, "ours": left, "theirs": self.data("cloud")},
+                                   dict(settings.DEFAULTS), mode=MODE_DIFF)
+        session.load()
+        self.assertIs(session.base, session.ours)
+
+    def test_invalid_version_can_be_fixed_and_loading_goes_on(self):
+        broken = self.data("mine").replace(b"</qgis>", b"")
+        session = Session.deferred({"base": broken, "ours": broken, "theirs": self.data("cloud")},
+                                   dict(settings.DEFAULTS), mode=MODE_DIFF)
+        with self.assertRaises(xmlio.XmlError) as caught:
+            session.load()
+        self.assertEqual((caught.exception.key, caught.exception.data), ("base", broken))
+        session.set_document("base", xmlio.parse_bytes(self.data("mine")), broken)
+        self.assertEqual(session.pending(), ["theirs"])              # "ours" had the same bytes: fixed too
+        self.assertIsNotNone(session.load())
+
+    def test_parse_progress_reaches_the_end(self):
+        fractions = []
+        xmlio.parse_bytes(self.data("mine"), "x", fractions.append)
+        self.assertEqual(fractions[-1], 1.0)
+
+
 class Attachments(unittest.TestCase):
     def test_side_choice(self):
         mine = dict(settings.DEFAULTS, auxiliary="mine")

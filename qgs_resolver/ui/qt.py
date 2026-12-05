@@ -1,21 +1,43 @@
-"""Qt access for the plugin (qgis.PyQt) and for the external tool (qgis.PyQt or plain PyQt6/PyQt5).
+"""Qt access for the plugin (qgis.PyQt) and for the external tool (plain PyQt6/PyQt5).
 
-Inside QGIS and with the generated launcher the QGIS classes are available
-(QGIS icons, QgsFilterLineEdit); with a plain PyQt the window falls back to
-Qt's own widgets and icons.
+Inside QGIS the plugin uses qgis.PyQt and the QGIS classes. The external tool
+started by git uses the same PyQt directly: ``import qgis`` alone takes about
+4 s, so the window opens first and QGIS (for its icons) is loaded in the
+background by ``load_qgis``. Without QGIS the window falls back to Qt's own
+widgets and icons.
 """
 
+import importlib.util
+import json
 import os
+import re
+import sys
 
-try:
+
+def _qgis_pyqt():
+    """"PyQt6" / "PyQt5": the PyQt QGIS is built with, found without importing QGIS (slow)."""
+    try:
+        spec = importlib.util.find_spec("qgis")
+    except (ImportError, ValueError):
+        spec = None
+    for folder in (spec.submodule_search_locations or []) if spec else []:
+        try:
+            with open(os.path.join(folder, "PyQt", "QtCore.py"), encoding="utf-8") as handle:
+                return "PyQt5" if "PyQt5" in handle.read() else "PyQt6"
+        except OSError:
+            continue
+    return None
+
+
+if "qgis" in sys.modules:                       # the plugin, inside QGIS
     from qgis.PyQt import QtCore, QtGui, QtWidgets
-    HAS_QGIS = True
-except ImportError:  # external tool without QGIS
+elif _qgis_pyqt() == "PyQt5":
+    from PyQt5 import QtCore, QtGui, QtWidgets
+else:
     try:
         from PyQt6 import QtCore, QtGui, QtWidgets
     except ImportError:
         from PyQt5 import QtCore, QtGui, QtWidgets
-    HAS_QGIS = False
 
 Qt = QtCore.Qt
 QAction = getattr(QtGui, "QAction", None) or QtWidgets.QAction
@@ -37,13 +59,43 @@ _FALLBACK = {
 }
 
 
+def inside_qgis():
+    """True in the QGIS application itself (the plugin), not in the external tool."""
+    if "qgis.core" not in sys.modules:
+        return False
+    from qgis.core import QgsApplication
+    return isinstance(QtWidgets.QApplication.instance(), QgsApplication)
+
+
+def qgis_loaded():
+    return "qgis.core" in sys.modules
+
+
+def qgis_available():
+    return qgis_loaded() or _qgis_pyqt() is not None
+
+
+def load_qgis():
+    """Import QGIS (its library registers the icons). Slow: call it from a background thread."""
+    try:
+        import qgis.core  # noqa: F401
+        return True
+    except Exception:  # noqa: BLE001 - no QGIS: Qt icons
+        return False
+
+
 def theme_icon(name):
-    """A QGIS theme icon, or a close Qt standard icon outside QGIS."""
-    if HAS_QGIS:
+    """A QGIS theme icon (the active icon theme inside QGIS), or a close Qt standard icon."""
+    if qgis_loaded():
         try:
             from qgis.core import QgsApplication
-            if QtCore.QFile.exists(QgsApplication.iconPath(name)):
-                return QgsApplication.getThemeIcon("/" + name)
+            if inside_qgis():
+                if QtCore.QFile.exists(QgsApplication.iconPath(name)):
+                    return QgsApplication.getThemeIcon("/" + name)
+            else:
+                path = ":/images/themes/default/" + name
+                if QtCore.QFile.exists(path):
+                    return QtGui.QIcon(path)
         except Exception:  # noqa: BLE001 - QGIS without resources: use Qt icons
             pass
     app = QtWidgets.QApplication.instance()
@@ -60,8 +112,8 @@ def plugin_icon():
 
 
 def filter_line_edit(parent, placeholder):
-    """QgsFilterLineEdit (search icon, clear button) when available."""
-    if HAS_QGIS:
+    """QgsFilterLineEdit (search icon, clear button) inside QGIS."""
+    if inside_qgis():
         try:
             from qgis.gui import QgsFilterLineEdit
             edit = QgsFilterLineEdit(parent)
@@ -124,23 +176,140 @@ def save_window(widget, name):
 
 
 def application(argv):
-    """The QApplication of the external tool (QgsApplication when QGIS is there, for its icons)."""
+    """The QApplication of the external tool, dressed like QGIS (see ``apply_appearance``)."""
     app = QtWidgets.QApplication.instance()
     if app is not None:
         return app
-    if HAS_QGIS:
-        try:
-            from qgis.core import QgsApplication
-            prefix = os.environ.get("QGIS_PREFIX_PATH")
-            if prefix:
-                QgsApplication.setPrefixPath(prefix, True)
-            app = QgsApplication(argv, True)
-        except Exception:  # noqa: BLE001
-            app = None
-    if app is None:
-        app = QtWidgets.QApplication(argv)
+    app = QtWidgets.QApplication(argv)
+    apply_appearance(app)
     _install_qt_translation(app)
     return app
+
+
+# --------------------------------------------------------------------------- #
+#  The look of QGIS in the external tool
+#
+#  Git starts the tool as a separate program: it cannot see the interface theme
+#  of the running QGIS. The plugin saves it (style, colour scheme, palette,
+#  font, stylesheet) in the settings folder, and the tool applies it.
+# --------------------------------------------------------------------------- #
+THEME_FILE = "qgis-theme.json"
+STYLESHEET_ENV = "QGS_RESOLVER_STYLESHEET"      # set by --stylesheet: a .qss file to use instead
+_GROUPS = ("Active", "Inactive", "Disabled")
+_ROLES = ("Window", "WindowText", "Base", "AlternateBase", "ToolTipBase", "ToolTipText", "PlaceholderText", "Text",
+          "Button", "ButtonText", "BrightText", "Light", "Midlight", "Dark", "Mid", "Shadow", "Highlight",
+          "HighlightedText", "Link", "LinkVisited", "Accent")
+
+
+def _enum(owner, scope, name):
+    """``owner.scope.name`` (PyQt6) or ``owner.name`` (PyQt5); None when this Qt does not have it."""
+    container = getattr(owner, scope, owner)
+    return getattr(container, name, None)
+
+
+def _theme_path():
+    from ..core.settings import config_dir
+    return os.path.join(config_dir(), THEME_FILE)
+
+
+def _color_scheme_name(app):
+    hints = app.styleHints()
+    scheme = hints.colorScheme() if hasattr(hints, "colorScheme") else None
+    return getattr(scheme, "name", None) if scheme is not None else None
+
+
+def export_qgis_theme():
+    """Save the current look of QGIS for the external tool. Called by the plugin, inside QGIS."""
+    app = QtWidgets.QApplication.instance()
+    if app is None:
+        return False
+    palette = app.palette()
+    colors = {}
+    for group_name in _GROUPS:
+        group = _enum(QtGui.QPalette, "ColorGroup", group_name)
+        for role_name in _ROLES:
+            role = _enum(QtGui.QPalette, "ColorRole", role_name)
+            if group is not None and role is not None:
+                colors.setdefault(group_name, {})[role_name] = palette.color(group, role).name(
+                    _enum(QtGui.QColor, "NameFormat", "HexArgb"))
+    theme = ""
+    try:
+        from qgis.core import QgsApplication
+        theme = QgsApplication.themeName()
+    except Exception:  # noqa: BLE001
+        pass
+    data = {"theme": theme, "style": app.style().name(), "color_scheme": _color_scheme_name(app),
+            "font": app.font().toString(), "palette": colors, "stylesheet": app.styleSheet()}
+    text = json.dumps(data, ensure_ascii=False, indent=1)
+    path = _theme_path()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            if handle.read() == text:
+                return True
+    except OSError:
+        pass
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+    except OSError:
+        return False
+    return True
+
+
+_URL = re.compile(r"""url\(\s*(['"]?)([^'")]+)\1\s*\)""")
+
+
+def _absolute_urls(sheet, folder):
+    """Relative url(...) of a stylesheet file point to its folder, not to the current one."""
+    def fix(match):
+        target = match.group(2).strip()
+        if target.startswith((":", "/", "\\")) or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", target):
+            return match.group(0)            # resource, absolute path, drive letter or scheme
+        return 'url("{}")'.format(os.path.join(folder, target).replace("\\", "/"))
+    return _URL.sub(fix, sheet)
+
+
+def apply_appearance(app):
+    """``--stylesheet`` file if given; else the saved QGIS theme (unless switched off in the settings)."""
+    sheet_file = os.environ.get(STYLESHEET_ENV)
+    if sheet_file:
+        try:
+            with open(sheet_file, encoding="utf-8") as handle:
+                sheet = handle.read()
+        except OSError:
+            return
+        app.setStyleSheet(_absolute_urls(sheet, os.path.dirname(os.path.abspath(sheet_file))))
+        return
+    from ..core.settings import load
+    if load().get("appearance") != "qgis":
+        return
+    try:
+        with open(_theme_path(), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return
+    style = data.get("style")
+    if style:
+        app.setStyle(style)
+    scheme = _enum(QtCore.Qt, "ColorScheme", data.get("color_scheme") or "")
+    hints = app.styleHints()
+    if scheme is not None and hasattr(hints, "setColorScheme"):
+        hints.setColorScheme(scheme)
+    # the palette goes in before the stylesheet: Qt bakes it into widgets when it polishes them
+    palette = app.palette()
+    for group_name, roles in (data.get("palette") or {}).items():
+        group = _enum(QtGui.QPalette, "ColorGroup", group_name)
+        for role_name, value in roles.items():
+            role = _enum(QtGui.QPalette, "ColorRole", role_name)
+            if group is not None and role is not None:
+                palette.setColor(group, role, QtGui.QColor(value))
+    app.setPalette(palette)
+    font = QtGui.QFont()
+    if data.get("font") and font.fromString(data["font"]):
+        app.setFont(font)
+    if data.get("stylesheet"):
+        app.setStyleSheet(data["stylesheet"])
 
 
 def _install_qt_translation(app):

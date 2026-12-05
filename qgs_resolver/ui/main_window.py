@@ -11,13 +11,14 @@ cannot express.
 
 import difflib
 import os
+import threading
 
 from ..core import schema, xmlio
 from ..core.i18n import tr
 from ..core.merge import CLOUD, MINE, OURS, THEIRS, fragment
 from ..core.session import MODE_DIFF
-from .qt import (QAction, Qt, QtCore, QtGui, QtWidgets, filter_line_edit, plugin_icon, restore_window, save_window,
-                 theme_icon)
+from .qt import (QAction, Qt, QtCore, QtGui, QtWidgets, filter_line_edit, load_qgis, plugin_icon, qgis_available,
+                 qgis_loaded, restore_window, save_window, theme_icon)
 from .xml_editor import CodeEdit, XmlEditorDialog
 
 ROLE = Qt.ItemDataRole.UserRole
@@ -37,13 +38,21 @@ def short(value):
 
 class ResolverDialog(QtWidgets.QDialog):
 
-    def __init__(self, session, parent=None, title=None):
+    def __init__(self, session, parent=None, title=None, fixer=None, accept_when_clean=False):
+        """``session`` may still have to be read (``Session.deferred``): the window opens at once
+        with a progress bar and reads it in the background. ``fixer(data, name, parent)`` gets a
+        version that is not XML and returns a Document (or None: cancel). ``accept_when_clean``:
+        close with "accepted" right away when nothing needs a decision (mergetool, silent mode)."""
         super().__init__(parent)
         self.session = session
         self.diff = session.mode == MODE_DIFF
         self._updating = False
         self._entities = {}
         self._selected_path = None
+        self._fixer = fixer
+        self._accept_when_clean = accept_when_clean
+        self._closed = False
+        self._loading = None
         self.setWindowTitle(title or (tr("QGS Resolver — compare projects") if self.diff
                                       else tr("QGS Resolver — merge projects")))
         self.setWindowIcon(plugin_icon())
@@ -53,12 +62,121 @@ class ResolverDialog(QtWidgets.QDialog):
         self._rerun.setSingleShot(True)
         self._rerun.setInterval(0)
         self._rerun.timeout.connect(self.refresh)
-        self._build_ui()
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
         restore_window(self, self._window_name(), 1250, 820)
+        if self.session.result is None or (not qgis_loaded() and qgis_available()):
+            self._start_loading()
+        else:
+            self._show_content()
+
+    # ================================================================== #
+    #  Loading: the window first, the content when it is read
+    # ================================================================== #
+    def _version_label(self, key):
+        mine_name, cloud_name = self.side_names()
+        if key == "base":
+            return mine_name if self.diff else tr("Base")      # compare: the base is the left file
+        mine_key = "ours" if self.session.mine_side == OURS else "theirs"
+        return mine_name if key == mine_key else cloud_name
+
+    def _start_loading(self):
+        if self._loading is None:
+            page = QtWidgets.QWidget(self)
+            column = QtWidgets.QVBoxLayout(page)
+            column.addStretch(1)
+            self._loading_label = QtWidgets.QLabel(page)
+            self._loading_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            column.addWidget(self._loading_label)
+            row = QtWidgets.QHBoxLayout()
+            row.addStretch(1)
+            self._loading_bar = QtWidgets.QProgressBar(page)
+            self._loading_bar.setMinimumWidth(360)
+            self._loading_bar.setTextVisible(False)
+            row.addWidget(self._loading_bar, 2)
+            row.addStretch(1)
+            column.addLayout(row)
+            column.addStretch(2)
+            self.layout().addWidget(page)
+            self._loading = page
+            self._poll = QtCore.QTimer(self)
+            self._poll.setInterval(40)
+            self._poll.timeout.connect(self._check_loading)
+        steps = (["qgis"] if not qgis_loaded() and qgis_available() else []) + self.session.pending() + ["merge"]
+        state = {"steps": steps, "step": 0, "fraction": 0.0, "done": False, "error": None}
+        self._state = state
+
+        def progress(key, fraction):
+            state["step"] = steps.index(key)
+            state["fraction"] = fraction
+
+        def work():
+            try:
+                if "qgis" in steps:
+                    progress("qgis", None)
+                    load_qgis()          # the icons; ~4 s, so in the background too
+                if self.session.result is None or self.session.pending():
+                    self.session.load(progress)
+            except Exception as error:  # noqa: BLE001 - reported in the window
+                state["error"] = error
+            state["done"] = True
+
+        self._check_loading()
+        threading.Thread(target=work, daemon=True).start()
+        self._poll.start()
+
+    def _check_loading(self):
+        state = self._state
+        if self._closed:
+            self._poll.stop()
+            return
+        key = state["steps"][state["step"]]
+        if key == "qgis":
+            text = tr("Loading QGIS components…")
+        elif key == "merge":
+            text = tr("Comparing the versions…") if self.diff else tr("Merging the versions…")
+        else:
+            text = tr("Reading «{0}»…").format(self._version_label(key))
+        self._loading_label.setText(text)
+        if state["fraction"] is None:
+            self._loading_bar.setRange(0, 0)            # busy: no measurable progress
+        else:
+            self._loading_bar.setRange(0, 1000)
+            reading = [step for step in state["steps"] if step not in ("qgis", "merge")]
+            done = reading.index(key) + state["fraction"] if key in reading else 0
+            self._loading_bar.setValue(int(1000 * done / max(1, len(reading))))
+        if not state["done"]:
+            return
+        self._poll.stop()
+        error = state["error"]
+        if error is None:
+            self._show_content()
+            return
+        if isinstance(error, xmlio.XmlError) and getattr(error, "key", None) and self._fixer is not None:
+            document = self._fixer(error.data, self._version_label(error.key), self, error)
+            if document is None:
+                self.reject()
+                return
+            self.session.set_document(error.key, document, error.data)
+            self._start_loading()
+            return
+        QtWidgets.QMessageBox.critical(self, self.windowTitle(), str(error))
+        self.reject()
+
+    def _show_content(self):
+        if self._loading is not None:
+            self._loading.hide()
+            self._loading.deleteLater()
+            self._loading = None
+        content = QtWidgets.QWidget(self)
+        self._build_ui(content)
+        self.layout().addWidget(content)
         if self.session.result is None:
             self.session.run()
-        self.refresh()
+        self.refresh(rerun=False)
         self._select_first(unresolved=True)
+        if self._accept_when_clean and not self.session.result.unresolved:
+            QtCore.QTimer.singleShot(0, self.accept)
 
     # ================================================================== #
     #  UI
@@ -69,9 +187,9 @@ class ResolverDialog(QtWidgets.QDialog):
                     self.session.names.get("theirs_label") or tr("Right"))
         return tr("Mine"), tr("Cloud")
 
-    def _build_ui(self):
+    def _build_ui(self, container):
         mine_name, cloud_name = self.side_names()
-        layout = QtWidgets.QVBoxLayout(self)
+        layout = QtWidgets.QVBoxLayout(container)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(4)
 
@@ -242,10 +360,11 @@ class ResolverDialog(QtWidgets.QDialog):
     # ================================================================== #
     #  Filling
     # ================================================================== #
-    def refresh(self):
+    def refresh(self, rerun=True):
         """Re-run the merge with the current choices and redraw, keeping the selection."""
         selected = self._selected_entity_id()
-        self.session.run()
+        if rerun or self.session.result is None:
+            self.session.run()
         result = self.session.result
         self._updating = True
         self.entity_tree.clear()
@@ -704,6 +823,7 @@ class ResolverDialog(QtWidgets.QDialog):
         return "compare" if self.diff else "merge"
 
     def done(self, code):
+        self._closed = True
         save_window(self, self._window_name())
         super().done(code)
 

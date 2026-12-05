@@ -13,6 +13,7 @@ DEFAULTS = {
     "repair": True,          # fix references to removed layers, duplicated tree nodes...
     "auxiliary": "mine",     # .qgz auxiliary storage (.qgd) and attachments: mine | cloud
     "language": "auto",      # auto | en | ru
+    "appearance": "qgis",    # window started by git: qgis (the interface theme saved by the plugin) | system
 }
 CHOICES = {
     "extent": ("mine", "cloud", "merge"),
@@ -20,6 +21,7 @@ CHOICES = {
     "other": ("ask", "mine", "cloud"),
     "auxiliary": ("mine", "cloud"),
     "language": ("auto", "en", "ru"),
+    "appearance": ("qgis", "system"),
 }
 
 

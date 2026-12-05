@@ -52,23 +52,33 @@ def parse_input(data, name, gui, parent=None):
         if not gui:
             _err(tr("Cannot read {0}: {1}").format(name, error))
             return None
-        from .ui.xml_editor import XmlEditorDialog
-        text = xmlio.project_text(data) if data else ""
-        while True:
-            dialog = XmlEditorDialog(tr("Cannot read {0}").format(name), text, parent, error=error,
-                                     hint=tr("This version of the project is not valid XML. Fix it here (the file "
-                                             "itself is not changed) or cancel."))
-            if not dialog.exec():
-                return None
-            text = dialog.text()
-            try:
-                document = xmlio.parse_text(text, name)
-            except xmlio.XmlError as new_error:
-                error = new_error
-                continue
-            if data.startswith(xmlio.ZIP_MAGIC):
-                return xmlio.parse_bytes(xmlio.replace_project_text(data, text), name)
-            return document
+        return fix_document(data, name, parent, error)
+
+
+def fix_document(data, name, parent=None, error=None):
+    """The XML editor for a version that is not valid XML. Returns the fixed Document or None (cancelled)."""
+    from .ui.xml_editor import XmlEditorDialog
+    if error is None:
+        try:
+            return xmlio.parse_bytes(data, name)
+        except xmlio.XmlError as first_error:
+            error = first_error
+    text = xmlio.project_text(data) if data else ""
+    while True:
+        dialog = XmlEditorDialog(tr("Cannot read {0}").format(name), text, parent, error=error,
+                                 hint=tr("This version of the project is not valid XML. Fix it here (the file "
+                                         "itself is not changed) or cancel."))
+        if not dialog.exec():
+            return None
+        text = dialog.text()
+        try:
+            document = xmlio.parse_text(text, name)
+        except xmlio.XmlError as new_error:
+            error = new_error
+            continue
+        if data.startswith(xmlio.ZIP_MAGIC):
+            return xmlio.parse_bytes(xmlio.replace_project_text(data, text), name)
+        return document
 
 
 def build_session(base, ours, theirs, names, settings, mode=MODE_MERGE, mine_side=OURS, gui=False, parent=None):
@@ -127,11 +137,11 @@ def can_show_window():
     return gui_available()
 
 
-def show_window(session, parent=None, title=None):
-    """Modal resolver window. True when the user saved."""
+def show_window(session, parent=None, title=None, accept_when_clean=False):
+    """Modal resolver window (a deferred session is read while it shows progress). True when the user saved."""
     ensure_app()
     from .ui.main_window import ResolverDialog
-    dialog = ResolverDialog(session, parent, title)
+    dialog = ResolverDialog(session, parent, title, fixer=fix_document, accept_when_clean=accept_when_clean)
     return bool(dialog.exec())
 
 
@@ -197,9 +207,19 @@ def cmd_merge(args, settings):
     target = os.path.basename(args.merged)
     names = {"base": args.base, "ours": args.local, "theirs": args.remote, "output": args.merged}
     gui = args.gui != "never" and can_show_window()
-    session = build_session(read_content(args.base), read_content(args.local), read_content(args.remote),
-                            names, settings,
-                            mine_side=_mine_side(), gui=gui)
+    versions = [read_content(path) for path in (args.base, args.local, args.remote)]
+    if gui:
+        # the window opens at once and reads the versions while showing progress;
+        # with nothing to decide (silent mode) it closes by itself
+        session = Session.deferred(dict(zip(("base", "ours", "theirs"), versions)), settings,
+                                   mine_side=_mine_side(), names=names)
+        silent = settings.get("silent", True) and args.gui != "always"
+        if not show_window(session, title=tr("QGS Resolver — {0}").format(target), accept_when_clean=silent):
+            return EXIT_UNRESOLVED
+        session.write(args.merged)
+        summary(session, target)
+        return EXIT_OK
+    session = build_session(*versions, names, settings, mine_side=_mine_side())
     if session is None:
         return EXIT_UNRESOLVED
     return resolve_interactively(session, args.merged, args.gui, target)
@@ -212,16 +232,17 @@ def cmd_diff(args, settings):
     if not left or not right:
         _err(tr("One side is empty (file added or deleted): nothing to compare."))
         return EXIT_OK
-    gui = can_show_window() and not args.text
-    session = build_session(left, left, right, names, settings, mode=MODE_DIFF, gui=gui)
+    if can_show_window() and not args.text:
+        session = Session.deferred({"base": left, "ours": left, "theirs": right}, settings, mode=MODE_DIFF,
+                                   names=names)
+        show_window(session, title=tr("QGS Resolver — {0}").format(os.path.basename(args.right)))
+        return EXIT_OK
+    session = build_session(left, left, right, names, settings, mode=MODE_DIFF)
     if session is None:
         return EXIT_ERROR
     session.run()
-    if not gui:
-        for entity in session.result.entities:
-            print("{}: {} ({} change(s))".format(entity.ref.group, entity.label, len(entity.changes)))
-        return EXIT_OK
-    show_window(session, title=tr("QGS Resolver — {0}").format(os.path.basename(args.right)))
+    for entity in session.result.entities:
+        print("{}: {} ({} change(s))".format(entity.ref.group, entity.label, len(entity.changes)))
     return EXIT_OK
 
 
@@ -283,14 +304,11 @@ def resolve_in_repo(path, settings, parent=None, add=True):
         return None
     names = {"base": "base", "ours": "HEAD", "theirs": gitutil.branch_label(repo, "MERGE_HEAD") or "MERGE_HEAD",
              "output": path}
-    session = build_session(gitutil.stage(repo, path, 1), gitutil.stage(repo, path, 2), gitutil.stage(repo, path, 3),
-                            names, settings, mine_side=_mine_side(repo), gui=True, parent=parent)
-    if session is None:
-        return EXIT_UNRESOLVED
-    ensure_app()
-    from .ui.main_window import ResolverDialog
-    dialog = ResolverDialog(session, parent, tr("QGS Resolver — {0}").format(os.path.basename(path)))
-    if not dialog.exec():
+    # read from git (and Git LFS) in the background, while the window shows progress
+    sources = {key: (lambda number=number: gitutil.stage(repo, path, number) or b"")
+               for key, number in (("base", 1), ("ours", 2), ("theirs", 3))}
+    session = Session.deferred(sources, settings, mine_side=_mine_side(repo), names=names)
+    if not show_window(session, parent, tr("QGS Resolver — {0}").format(os.path.basename(path))):
         return EXIT_UNRESOLVED
     session.write(path)
     if add:
@@ -300,16 +318,19 @@ def resolve_in_repo(path, settings, parent=None, add=True):
 
 def compare_with_head(path, settings, parent=None):
     repo = gitutil.repo_root(path)
-    head = gitutil.head_version(repo, path) if repo else None
-    if not head:
+    if not repo or not gitutil.in_head(repo, path):
         return None
     names = {"ours": "HEAD", "theirs": path, "ours_label": tr("Last commit"), "theirs_label": tr("On disk")}
-    session = build_session(head, head, read_bytes(path), names, settings, mode=MODE_DIFF, gui=True, parent=parent)
-    if session is None:
-        return EXIT_ERROR
-    ensure_app()
-    from .ui.main_window import ResolverDialog
-    ResolverDialog(session, parent, tr("QGS Resolver — {0}").format(os.path.basename(path))).exec()
+    cache = {}
+
+    def head():
+        if "head" not in cache:
+            cache["head"] = gitutil.head_version(repo, path) or b""
+        return cache["head"]
+
+    session = Session.deferred({"base": head, "ours": head, "theirs": lambda: read_bytes(path)}, settings,
+                               mode=MODE_DIFF, names=names)
+    show_window(session, parent, tr("QGS Resolver — {0}").format(os.path.basename(path)))
     return EXIT_OK
 
 
@@ -364,6 +385,8 @@ def cmd_start(_args, settings):
 
 def parser():
     main = argparse.ArgumentParser(prog="qgs-resolver", description="Merge and compare QGIS projects (.qgs/.qgz).")
+    main.add_argument("--stylesheet", metavar="FILE",
+                      help="Qt stylesheet (.qss) for the windows, instead of the interface theme saved by QGIS")
     commands = main.add_subparsers(dest="command")
 
     def gui_option(command):
@@ -424,6 +447,8 @@ def parser():
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    if args.stylesheet:
+        os.environ["QGS_RESOLVER_STYLESHEET"] = os.path.abspath(args.stylesheet)     # read by ui.qt
     settings = load_settings()
     func = getattr(args, "func", cmd_start)
     try:

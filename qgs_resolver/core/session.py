@@ -62,6 +62,63 @@ class Session:
         self.overrides = {}                # element path -> OURS / THEIRS / Element
         self.final_text = None             # whole result XML edited by hand
         self.result = None
+        self.sources = {}                  # versions still to read (see ``deferred``)
+
+    @classmethod
+    def deferred(cls, sources, settings, mode=MODE_MERGE, mine_side=OURS, names=None):
+        """A session whose versions are read later, by ``load`` (the window opens first).
+
+        ``sources`` maps "base" / "ours" / "theirs" to bytes or to a function returning
+        bytes (reading from git); an empty base means "no common version".
+        """
+        session = cls(None, None, None, settings, mode, mine_side, names)
+        session.sources = dict(sources)
+        return session
+
+    def pending(self):
+        return [key for key in ("base", "ours", "theirs") if key in self.sources]
+
+    def load(self, progress=None):
+        """Read the pending versions and merge them. Returns the result.
+
+        ``progress(key, fraction)``: reading version ``key`` ("base"...), then
+        ``progress("merge", None)``. A version that is not XML raises
+        ``xmlio.XmlError`` with ``key`` and ``data`` set: fix it, give it to
+        ``set_document`` and call ``load`` again (versions already read are kept).
+        """
+        parsed = {}             # the same bytes twice (compare: base = left) are parsed once
+        for key in self.pending():
+            source = self.sources[key]
+            if progress:
+                progress(key, 0.0)
+            data = source() if callable(source) else (source or b"")
+            self.sources[key] = data            # read from git once, even if it is not valid XML
+            if key == "base" and not data:
+                document = None
+            elif data in parsed:
+                document = parsed[data]
+            else:
+                report = (lambda fraction, key=key: progress(key, fraction)) if progress else None
+                try:
+                    document = xmlio.parse_bytes(data, self.names.get(key, key), report)
+                except xmlio.XmlError as error:
+                    error.key, error.data = key, data
+                    raise
+                parsed[data] = document
+            self.set_document(key, document)
+        if progress:
+            progress("merge", None)
+        return self.run()
+
+    def set_document(self, key, document, data=None):
+        """``document`` for version ``key``; also for the pending versions with the same ``data``."""
+        setattr(self, key, document)
+        self.sources.pop(key, None)
+        if data is not None:
+            for other in self.pending():
+                if self.sources[other] is data or (not callable(self.sources[other]) and self.sources[other] == data):
+                    setattr(self, other, document)
+                    del self.sources[other]
 
     @property
     def cloud_side(self):

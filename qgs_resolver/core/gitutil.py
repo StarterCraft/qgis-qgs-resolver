@@ -102,6 +102,15 @@ def stage(repo, path, number):
     return lfs_content(data, relpath(repo, path), repo)
 
 
+def in_head(repo, path):
+    """True when ``path`` is committed (cheap: the content is not read)."""
+    try:
+        run_git(["cat-file", "-e", "HEAD:{}".format(relpath(repo, path))], cwd=repo)
+        return True
+    except GitError:
+        return False
+
+
 def head_version(repo, path):
     try:
         data = run_git(["show", "HEAD:{}".format(relpath(repo, path))], cwd=repo, binary=True)

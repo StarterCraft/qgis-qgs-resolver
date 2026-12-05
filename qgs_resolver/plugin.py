@@ -8,7 +8,7 @@ from qgis.PyQt.QtWidgets import QMessageBox, QPushButton
 from . import app
 from .core import gitutil
 from .core.i18n import tr
-from .ui.qt import QAction, QtWidgets, plugin_icon, theme_icon
+from .ui.qt import QAction, QtCore, QtWidgets, export_qgis_theme, plugin_icon, theme_icon
 
 MENU = "&QGS Resolver"
 
@@ -52,12 +52,17 @@ class ResolverPlugin:
             self.iface.addPluginToMenu(MENU, action)
         self.iface.addToolBarIcon(self.toolbar_action)
         self.iface.projectRead.connect(self._check_opened_project)
+        # the theme is applied while QGIS starts (other plugins too): save it once everything is loaded
+        self.iface.initializationCompleted.connect(self._export_theme)
+        QtCore.QTimer.singleShot(0, self._export_theme)        # plugin enabled / reloaded in a running QGIS
 
     def unload(self):
-        try:
-            self.iface.projectRead.disconnect(self._check_opened_project)
-        except (TypeError, RuntimeError):
-            pass
+        for signal, slot in ((self.iface.projectRead, self._check_opened_project),
+                             (self.iface.initializationCompleted, self._export_theme)):
+            try:
+                signal.disconnect(slot)
+            except (TypeError, RuntimeError):
+                pass
         for action in self.actions:
             self.iface.removePluginMenu(MENU, action)
         if self.toolbar_action is not None:
@@ -65,6 +70,14 @@ class ResolverPlugin:
         self.actions = []
 
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _export_theme():
+        """Save the interface theme for the windows git opens (a separate program)."""
+        try:
+            export_qgis_theme()
+        except Exception:  # noqa: BLE001 - never disturb QGIS for the look of another program
+            pass
+
     def _project_path(self, conflicted_only=False):
         path = QgsProject.instance().fileName()
         if path and os.path.exists(path) and _in_git_tree(path):
@@ -77,6 +90,7 @@ class ResolverPlugin:
         return path or None
 
     def resolve(self):
+        self._export_theme()
         path = self._project_path(conflicted_only=True)
         if not path:
             return
@@ -96,6 +110,7 @@ class ResolverPlugin:
             self._offer_reload(path)
 
     def compare(self):
+        self._export_theme()
         path = self._project_path()
         if not path:
             return
@@ -128,6 +143,7 @@ class ResolverPlugin:
             self.iface.addProject(path)
 
     def _check_opened_project(self):
+        self._export_theme()        # a theme switched at runtime is picked up here too
         path = QgsProject.instance().fileName()
         if not path or not _in_git_tree(path):
             return
