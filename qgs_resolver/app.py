@@ -1,6 +1,7 @@
 """Command line of the external tool (``python -m qgs_resolver ...``).
 
     driver   BASE CURRENT OTHER [PATH]     git merge driver (%O %A %B %P): writes CURRENT
+    attachments BASE CURRENT OTHER [PATH]  git merge driver for <project>_attachments.zip: picks a side
     merge    BASE LOCAL REMOTE MERGED      git mergetool ($BASE $LOCAL $REMOTE $MERGED)
     diff     LEFT RIGHT                    git difftool ($LOCAL $REMOTE)
     textconv FILE                          git textconv: the XML of a .qgs / .qgz
@@ -158,23 +159,46 @@ def _mine_side(cwd=None):
 # --------------------------------------------------------------------------- #
 #  Commands
 # --------------------------------------------------------------------------- #
+def read_content(path, name=None):
+    """File bytes; a Git LFS pointer is replaced by the content it points to."""
+    data = read_bytes(path)
+    return gitutil.lfs_content(data, name or path) if gitutil.is_lfs_pointer(data) else data
+
+
 def cmd_driver(args, settings):
     target = args.path or args.current
     names = {"base": target + " (base)", "ours": target + " (HEAD)", "theirs": target + " (incoming)",
              "output": target}
     gui_allowed = settings.get("driver_gui", True) and args.gui != "never"
-    session = build_session(read_bytes(args.base), read_bytes(args.current), read_bytes(args.other), names, settings,
-                            mine_side=_mine_side(), gui=False)
+    files = (args.base, args.current, args.other)
+    # a .qgz kept in Git LFS: git hands the driver pointers, the result must be a pointer too
+    lfs = any(gitutil.is_lfs_pointer(read_bytes(path)) for path in files)
+    try:
+        versions = [read_content(path, target) for path in files]
+    except gitutil.GitError as error:
+        _err(tr("{0}: Git LFS could not provide the file: {1}").format(target, error))
+        return EXIT_UNRESOLVED
+    session = build_session(*versions, names, settings, mine_side=_mine_side(), gui=False)
     if session is None:
         return EXIT_UNRESOLVED          # git keeps the conflict; CURRENT is untouched
-    return resolve_interactively(session, args.current, args.gui, target, gui_allowed)
+    code = resolve_interactively(session, args.current, args.gui, target, gui_allowed)
+    if code == EXIT_OK and lfs:
+        try:
+            pointer = gitutil.lfs_pointer(read_bytes(args.current), target)
+        except gitutil.GitError as error:
+            _err(tr("{0}: Git LFS could not store the result: {1}").format(target, error))
+            return EXIT_UNRESOLVED
+        with open(args.current, "wb") as handle:
+            handle.write(pointer)
+    return code
 
 
 def cmd_merge(args, settings):
     target = os.path.basename(args.merged)
     names = {"base": args.base, "ours": args.local, "theirs": args.remote, "output": args.merged}
     gui = args.gui != "never" and can_show_window()
-    session = build_session(read_bytes(args.base), read_bytes(args.local), read_bytes(args.remote), names, settings,
+    session = build_session(read_content(args.base), read_content(args.local), read_content(args.remote),
+                            names, settings,
                             mine_side=_mine_side(), gui=gui)
     if session is None:
         return EXIT_UNRESOLVED
@@ -182,7 +206,7 @@ def cmd_merge(args, settings):
 
 
 def cmd_diff(args, settings):
-    left, right = read_bytes(args.left), read_bytes(args.right)
+    left, right = read_content(args.left), read_content(args.right)
     names = {"ours": args.left, "theirs": args.right,
              "ours_label": args.left_label or tr("Left"), "theirs_label": args.right_label or tr("Right")}
     if not left or not right:
@@ -201,8 +225,49 @@ def cmd_diff(args, settings):
     return EXIT_OK
 
 
+def merge_attachments(base, current, other, settings, mine_side):
+    """Whole-file three-way choice for ``<project>_attachments.zip``.
+
+    The archive (project style database, ICC profile...) cannot be merged, and
+    QGIS renames its members on every save. Changed on one side only: that side.
+    Changed on both: the side of the "auxiliary" setting, the same rule the .qgs
+    uses for its references to the attachments, so the two files stay consistent.
+    Returns (bytes of the result, side taken, decided by the setting).
+    """
+    if current == other or other == base:
+        return current, OURS, False
+    if current == base:
+        return other, THEIRS, False
+    side = mine_side if settings.get("auxiliary", "mine") == "mine" else (THEIRS if mine_side == OURS else OURS)
+    return (current if side == OURS else other), side, True
+
+
+def cmd_attachments(args, settings):
+    target = args.path or args.current
+    base = read_bytes(args.base) if args.base and os.path.getsize(args.base) else None
+    mine_side = _mine_side()
+    data, side, by_setting = merge_attachments(base, read_bytes(args.current), read_bytes(args.other), settings,
+                                               mine_side)
+    if side == THEIRS:
+        with open(args.current, "wb") as handle:
+            handle.write(data)
+    who = tr("Mine") if side == mine_side else tr("Cloud")
+    if by_setting:
+        _err(tr("{0}: changed on both sides, took «{1}» (attachments setting).").format(target, who))
+    else:
+        _err(tr("{0}: took «{1}».").format(target, who))
+    return EXIT_OK
+
+
 def cmd_textconv(args, _settings):
-    text = xmlio.project_text(read_bytes(args.file))
+    try:
+        data = read_content(args.file)
+    except gitutil.GitError:
+        data = read_bytes(args.file)    # LFS object not available: show the pointer
+    if gitutil.is_lfs_pointer(data):
+        sys.stdout.write(data.decode("utf-8", "replace"))
+        return EXIT_OK
+    text = xmlio.project_text(data)
     out = getattr(sys.stdout, "buffer", None)
     if out is not None:
         out.write(text.encode("utf-8"))
@@ -326,6 +391,13 @@ def parser():
     sub.add_argument("--right-label")
     sub.add_argument("--text", action="store_true", help="print the list of changes instead of the window")
     sub.set_defaults(func=cmd_diff)
+
+    sub = commands.add_parser("attachments", help="git merge driver for <project>_attachments.zip: %%O %%A %%B %%P")
+    sub.add_argument("base")
+    sub.add_argument("current")
+    sub.add_argument("other")
+    sub.add_argument("path", nargs="?")
+    sub.set_defaults(func=cmd_attachments)
 
     sub = commands.add_parser("textconv", help="print the project XML (.qgs or inside a .qgz)")
     sub.add_argument("file")

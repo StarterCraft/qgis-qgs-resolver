@@ -274,6 +274,96 @@ class Structure(unittest.TestCase):
         self.assertIn("l3", [node.get("id") for node in result.root.iter("layer-tree-layer")])
 
 
+class RealWorldNoise(unittest.TestCase):
+    """Cases met in a real project (K3_Master.qgs): no conflict must come out of them."""
+
+    THEME = """<qgis version="4.4.0">
+  <projectlayers><maplayer><id>l1</id><layername>one</layername></maplayer></projectlayers>
+  <visibility-presets>
+    <visibility-preset name="T">
+      <layer id="l1" visible="1"/>
+      <checked-legend-nodes id="l1">
+{nodes}
+      </checked-legend-nodes>
+    </visibility-preset>
+  </visibility-presets>
+  <ProjectGpsSettings destinationFollowsActiveLayer="1" destinationLayer="{gps}"/>
+  <legend updateDrawingOrder="true">
+    <legendgroup checked="Qt::Checked" name="G" open="{open}"/>
+  </legend>
+</qgis>
+"""
+
+    def make(self, order, gps="", is_open="true"):
+        nodes = "\n".join('        <checked-legend-node id="{}"/>'.format(key) for key in order)
+        return xmlio.parse_text(self.THEME.format(nodes=nodes, gps=gps, open=is_open))
+
+    def test_legend_node_sets_written_in_random_order(self):
+        result = Session(self.make("abcd"), self.make("dcba"), self.make("badc"), dict(settings.DEFAULTS)).run()
+        self.assertEqual(result.conflicts, [])
+
+    def test_gps_destination_and_legacy_legend_are_view_state(self):
+        values = dict(settings.DEFAULTS, extent="cloud", visibility="mine")
+        result = Session(self.make("ab"), self.make("ab", "mine_layer", "false"),
+                         self.make("ab", "cloud_layer", "true"), values).run()
+        self.assertEqual(result.conflicts, [])
+        self.assertEqual(result.root.find("ProjectGpsSettings").get("destinationLayer"), "cloud_layer")
+        self.assertEqual(result.root.find("legend").find("legendgroup").get("open"), "false")
+
+
+class Attachments(unittest.TestCase):
+    def test_side_choice(self):
+        mine = dict(settings.DEFAULTS, auxiliary="mine")
+        cloud = dict(settings.DEFAULTS, auxiliary="cloud")
+        merge = app.merge_attachments
+        self.assertEqual(merge(b"B", b"M", b"B", cloud, OURS)[0], b"M")       # only mine changed
+        self.assertEqual(merge(b"B", b"B", b"C", mine, OURS)[0], b"C")        # only cloud changed
+        self.assertEqual(merge(b"B", b"M", b"C", mine, OURS)[:2], (b"M", OURS))
+        self.assertEqual(merge(b"B", b"M", b"C", cloud, OURS)[:2], (b"C", THEIRS))
+        self.assertEqual(merge(b"B", b"U", b"M", mine, THEIRS)[0], b"M")      # rebase: mine is "theirs"
+        self.assertEqual(merge(None, b"M", b"C", mine, OURS)[0], b"M")        # no base
+
+    def test_install_puts_our_block_after_lfs_rules(self):
+        from qgs_resolver.core import gitutil
+        path = os.path.join(tempfile.mkdtemp(), ".gitattributes")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("*.qgs merge=qgs\n*.zip filter=lfs diff=lfs merge=lfs -text\n")
+        gitutil._add_attributes(path)
+        gitutil._add_attributes(path)                                          # idempotent
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+        self.assertEqual(lines[0], "*.zip filter=lfs diff=lfs merge=lfs -text")
+        self.assertEqual(lines[-len(gitutil.ATTRIBUTES):], gitutil.ATTRIBUTES)
+        self.assertEqual(len(lines), 2 + len(gitutil.ATTRIBUTES) + 1)
+
+    def test_install_keeps_crlf(self):
+        from qgs_resolver.core import gitutil
+        path = os.path.join(tempfile.mkdtemp(), ".gitattributes")
+        with open(path, "wb") as handle:
+            handle.write(b"*.zip filter=lfs diff=lfs merge=lfs -text\r\n")
+        gitutil._add_attributes(path)
+        with open(path, "rb") as handle:
+            data = handle.read()
+        self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
+        self.assertTrue(data.endswith(gitutil.ATTRIBUTES[-1].encode() + b"\r\n"))
+
+    def test_deepest_attributes_file_owns_a_path(self):
+        from qgs_resolver.core import gitutil
+        files = [".gitattributes", "K3/.GITATTRIBUTES", "K3/sub/.gitattributes", "K3x/.gitattributes"]
+        self.assertEqual(gitutil._owner("K3/a_attachments.zip", files), "K3/.GITATTRIBUTES")
+        self.assertEqual(gitutil._owner("K3/sub/deep/a.qgz", files), "K3/sub/.gitattributes")
+        self.assertEqual(gitutil._owner("a.qgs", files), ".gitattributes")
+        self.assertEqual(gitutil.expected_driver("K3/A_ATTACHMENTS.ZIP"), gitutil.ATTACHMENTS_DRIVER)
+        self.assertEqual(gitutil.expected_driver("a.QGZ"), gitutil.DRIVER)
+
+    def test_lfs_pointer_detection(self):
+        from qgs_resolver.core import gitutil
+        pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"0" * 64 + b"\nsize 12\n"
+        self.assertTrue(gitutil.is_lfs_pointer(pointer))
+        self.assertFalse(gitutil.is_lfs_pointer(b"PK\x03\x04"))
+        self.assertEqual(gitutil.lfs_content(b"<qgis/>"), b"<qgis/>")          # not a pointer: no git call
+
+
 class Qgz(unittest.TestCase):
     @staticmethod
     def pack(scenario, name, aux):
@@ -299,6 +389,26 @@ class Qgz(unittest.TestCase):
             self.assertEqual(archive.read("project.qgd"), b"mine")
             merged = xmlio.parse_text(archive.read("project.qgs").decode("utf-8"))
         self.assertIsNotNone(layer(merged.root, "parks"))
+
+
+class Launcher(unittest.TestCase):
+    def test_bootstrap_works_whatever_the_plugin_folder_is_named(self):
+        import shutil
+        import subprocess
+        from qgs_resolver.core import gitutil
+        folder = os.path.join(tempfile.mkdtemp(), "qgis-qgs-resolver")      # as linked into a QGIS profile
+        shutil.copytree(os.path.join(ROOT, "qgs_resolver"), folder,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        saved = gitutil.PACKAGE_DIR
+        gitutil.PACKAGE_DIR = folder
+        try:
+            bootstrap = gitutil.write_bootstrap()
+        finally:
+            gitutil.PACKAGE_DIR = saved
+        output = subprocess.run([sys.executable, bootstrap, "textconv", os.path.join(DATA, "clean", "base.qgs")],
+                                capture_output=True, cwd=tempfile.gettempdir(), check=False)
+        self.assertEqual(output.returncode, 0, output.stderr.decode("utf-8", "replace"))
+        self.assertTrue(output.stdout.startswith(b"<!DOCTYPE qgis"))
 
 
 class Diff(unittest.TestCase):

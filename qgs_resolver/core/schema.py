@@ -29,6 +29,9 @@ _KEYS_BY_TAG = {
     "expanded-group-node": "@id",
     "expanded-legend-nodes": "@id",
     "checked-legend-nodes": "@id",
+    # sets of legend rule keys: QGIS writes them from a QSet, in a different order on every save
+    "checked-legend-node": "@id",
+    "expanded-legend-node": "@id",
     "relation": "@id",
     "Bookmark": "@id",
     "alias": "@field",
@@ -57,8 +60,22 @@ ATTACHMENT = "attachment"  # names of attached files (regenerated on save): foll
 OTHER = "other"
 
 _VIEW_SECTIONS = {"mapcanvas", "mapViewDocks", "mapViewDocks3D"}
+# QGIS rewrites the default view extent with the current one on save (unless set explicitly)
+_VIEW_ELEMENTS = {"DefaultViewExtent"}
+# GPS destination follows the active layer (destinationFollowsActiveLayer="1"): UI state
+_VIEW_ATTRS = {("ProjectGpsSettings", "destinationLayer"), ("ProjectGpsSettings", "destinationLayerName"),
+               ("ProjectGpsSettings", "destinationLayerSource"), ("ProjectGpsSettings", "destinationLayerProvider")}
 _META_ROOT_ATTRS = {"saveDateTime", "saveUser", "saveUserFull", "version"}
 _ATTACHMENT_ATTRS = {("ProjectStyleSettings", "projectStyleId"), ("ProjectStyleSettings", "iccProfileId")}
+# check boxes / expanded state: the layer tree and the legacy <legend> section that mirrors it
+_VISIBILITY_ATTRS = {
+    ("layer-tree-layer", "checked"), ("layer-tree-layer", "expanded"),
+    ("layer-tree-group", "checked"), ("layer-tree-group", "expanded"),
+    ("legendlayer", "checked"), ("legendlayer", "open"), ("legendlayer", "showFeatureCount"),
+    ("legendgroup", "checked"), ("legendgroup", "open"),
+    ("legendlayerfile", "visible"),
+}
+_VISIBILITY_STEPS = {"Option[expandedLegendNodes]"}   # expanded legend items of a layer tree node
 
 
 def step_tag(step):
@@ -118,14 +135,23 @@ def keyed_children(element):
 def element_category(path):
     if len(path) >= 2 and step_tag(path[1]) in _VIEW_SECTIONS:
         return VIEW
+    if path and step_tag(path[-1]) in _VIEW_ELEMENTS:
+        return VIEW
+    if any(step in _VISIBILITY_STEPS for step in path[2:]):
+        return VISIBILITY
     return None
 
 
 def attr_category(path, tag, name):
     if len(path) == 1 and name in _META_ROOT_ATTRS:
         return META
-    if tag in ("layer-tree-layer", "layer-tree-group") and name in ("checked", "expanded"):
+    if (tag, name) in _VISIBILITY_ATTRS:
         return VISIBILITY
+    if (tag, name) in _VIEW_ATTRS:
+        return VIEW
+    inherited = element_category(path)
+    if inherited is not None:
+        return inherited
     if tag == "layer" and name == "id" and len(path) >= 2 and step_tag(path[-2]) == "symbol":
         return META
     if (tag, name) in _ATTACHMENT_ATTRS:

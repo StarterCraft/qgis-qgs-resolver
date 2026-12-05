@@ -33,7 +33,9 @@ class SettingsDialog(QtWidgets.QDialog):
             ("ask", tr("Ask me")), ("mine", tr("Keep mine")), ("cloud", tr("Take the cloud version"))])
         form.addRow(tr("Any other conflict:"), self.other)
         self.auxiliary = self._combo(values["auxiliary"], [("mine", tr("Mine")), ("cloud", tr("Cloud"))])
-        form.addRow(tr(".qgz auxiliary data and attachments:"), self.auxiliary)
+        self.auxiliary.setToolTip(tr("Binary files saved with the project: git cannot merge them, so the whole file "
+                                     "is taken from one side."))
+        form.addRow(tr("Attachments (.qgz data, _attachments.zip):"), self.auxiliary)
         note = QtWidgets.QLabel(tr("Extent and check boxes are personal view state: with «Keep mine» your map does "
                                    "not jump after a pull. Layers, styles, themes and layouts are always merged."),
                                 decisions)

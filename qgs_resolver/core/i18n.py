@@ -198,7 +198,15 @@ _RU = {
     "Map extent:": "Экстент карты:",
     "Layer visibility and expanded groups:": "Видимость слоёв и раскрытые группы:",
     "Any other conflict:": "Любой другой конфликт:",
-    ".qgz auxiliary data and attachments:": "Вспомогательные данные и вложения .qgz:",
+    "Attachments (.qgz data, _attachments.zip):": "Вложения (данные .qgz, _attachments.zip):",
+    "Binary files saved with the project: git cannot merge them, so the whole file is taken from one side.":
+        "Бинарные файлы, которые QGIS сохраняет вместе с проектом: git не умеет их сливать, поэтому файл целиком "
+        "берётся с одной стороны.",
+    "{0}: changed on both sides, took «{1}» (attachments setting).":
+        "{0}: изменён с обеих сторон, взят «{1}» (настройка вложений).",
+    "{0}: took «{1}».": "{0}: взят «{1}».",
+    "{0}: Git LFS could not provide the file: {1}": "{0}: Git LFS не выдал файл: {1}",
+    "{0}: Git LFS could not store the result: {1}": "{0}: Git LFS не сохранил результат: {1}",
     "Extent and check boxes are personal view state: with «Keep mine» your map does not jump after a pull. Layers, "
     "styles, themes and layouts are always merged.":
         "Экстент и галочки — личное состояние вида: с «Оставить моё» карта не прыгает после pull. Слои, стили, темы и "

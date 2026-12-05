@@ -2,6 +2,6 @@
 
 import sys
 
-from qgs_resolver.app import main
+from .app import main
 
 sys.exit(main())

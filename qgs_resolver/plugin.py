@@ -81,7 +81,11 @@ class ResolverPlugin:
         if not path:
             return
         settings = app.load_settings()
-        code = app.resolve_in_repo(path, settings, self.iface.mainWindow())
+        try:
+            code = app.resolve_in_repo(path, settings, self.iface.mainWindow())
+        except gitutil.GitError as error:      # e.g. Git LFS could not download a version
+            QMessageBox.warning(self.iface.mainWindow(), "QGS Resolver", str(error))
+            return
         if code is None:
             QMessageBox.information(self.iface.mainWindow(), "QGS Resolver",
                                     tr("{0} has no git conflict.").format(path))
@@ -98,7 +102,12 @@ class ResolverPlugin:
         if QgsProject.instance().fileName() == path and QgsProject.instance().isDirty():
             self.iface.messageBar().pushMessage("QGS Resolver", tr("Unsaved changes are not compared: save the project "
                                                                    "first to include them."), _message_level("Info"), 6)
-        if app.compare_with_head(path, app.load_settings(), self.iface.mainWindow()) is None:
+        try:
+            code = app.compare_with_head(path, app.load_settings(), self.iface.mainWindow())
+        except gitutil.GitError as error:
+            QMessageBox.warning(self.iface.mainWindow(), "QGS Resolver", str(error))
+            return
+        if code is None:
             QMessageBox.information(self.iface.mainWindow(), "QGS Resolver",
                                     tr("{0} is not committed in a git repository.").format(path))
 
