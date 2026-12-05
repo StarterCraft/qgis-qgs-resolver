@@ -167,6 +167,21 @@ loaded = open_dialog(deferred)
 check(loaded._loading is None and deferred.result is not None and loaded.entity_tree.topLevelItemCount() >= 2,
       "deferred: content shown once read")
 loaded.close()
+
+# compare with the last commit when only the line endings differ: say there are no differences
+same_text = raw("clean", "base").replace(b"\r\n", b"\n")
+same = Session.deferred({"base": same_text, "ours": same_text, "theirs": same_text.replace(b"\n", b"\r\n")},
+                        dict(settings.DEFAULTS), mode=MODE_DIFF,
+                        names={"ours": "1efde36 «Merge a/b» (someone, 05.12.2026 22:52)", "theirs": "C:/x/project.qgs",
+                               "same": "No differences at all"})
+same_window = open_dialog(same)
+check(same_window.same_label.isVisible() and not same_window.splitter.isVisible()
+      and "No differences at all" in same_window.same_label.text()
+      and "Merge a/b" in same_window.same_label.text() and "C:/x" not in same_window.same_label.text(),
+      "diff: identical versions say so instead of showing empty lists")
+shot(same_window, "4-same")
+same_window.close()
+check(not diff.same_label.isVisible(), "diff: the no-difference note is hidden when there are differences")
 broken = raw("clean", "mine").replace(b"</qgis>", b"")
 fixed = []
 

@@ -105,6 +105,12 @@ _RU = {
     "{0}: {1} conflict(s) need a decision.": "{0}: требуется решение по {1} конфликт(ам).",
     "Cannot read {0}: {1}": "Не удалось прочитать {0}: {1}",
     "Last commit": "Последний коммит",
+    "No differences: the project on disk is the same as in the last commit.":
+        "Различий нет: проект на диске совпадает с последним коммитом.",
+    "No differences: both versions of the project are the same.": "Различий нет: обе версии проекта одинаковы.",
+    "Nothing to merge: both versions of the project are the same.": "Объединять нечего: обе версии проекта одинаковы.",
+    "Line endings, formatting, attribute order and the save date and author are not counted.":
+        "Концы строк, форматирование, порядок атрибутов, дата и автор сохранения не учитываются.",
     "On disk": "На диске",
     "QGIS project": "Проект QGIS",
     "QGIS projects (*.qgs *.qgz)": "Проекты QGIS (*.qgs *.qgz)",

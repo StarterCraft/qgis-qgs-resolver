@@ -10,6 +10,7 @@ cannot express.
 """
 
 import difflib
+import html
 import os
 import threading
 
@@ -324,6 +325,15 @@ class ResolverDialog(QtWidgets.QDialog):
         self.splitter.setChildrenCollapsible(False)
         layout.addWidget(self.splitter, 1)
 
+        # shown instead of the lists when the two versions are the same
+        self.same_label = QtWidgets.QLabel(self)
+        self.same_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.same_label.setWordWrap(True)
+        self.same_label.setTextFormat(Qt.TextFormat.RichText)
+        self.same_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Expanding)
+        self.same_label.setVisible(False)
+        layout.addWidget(self.same_label, 1)
+
         self.status = QtWidgets.QLabel(self)
         self.status.setWordWrap(True)
         self.status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
@@ -390,6 +400,7 @@ class ResolverDialog(QtWidgets.QDialog):
         for group in groups.values():
             group.setText(COL_NAME, "{} ({})".format(group.text(COL_NAME), group.childCount()))
         self._updating = False
+        self._show_same(not self._entities)
         self._apply_filter()
         if selected and not self._select_entity(selected):
             self._select_first()
@@ -450,7 +461,8 @@ class ResolverDialog(QtWidgets.QDialog):
         automatic = sum(1 for change in result.changes if not change.policy)
         kept = sum(1 for change in result.changes if change.policy)
         if self.diff:
-            text = tr("{0} item(s) differ, {1} change(s).").format(len(result.entities), len(result.changes))
+            changes = sum(len(entity.changes) for entity in self._entities.values())
+            text = tr("{0} item(s) differ, {1} change(s).").format(len(self._entities), changes)
         else:
             parts = [tr("{0} change(s) merged automatically").format(automatic)]
             if kept:
@@ -469,11 +481,30 @@ class ResolverDialog(QtWidgets.QDialog):
         self.status.setText(text)
         self._update_banner()
 
+    def _show_same(self, same):
+        """Say so plainly when there is nothing to show, instead of two empty lists."""
+        self.splitter.setVisible(not same)
+        self.same_label.setVisible(same)
+        if not same:
+            return
+        names = self.session.names
+        if self.diff:
+            title = names.get("same") or tr("No differences: both versions of the project are the same.")
+            left, right = self.side_names()
+            details = "{}: {}<br>{}: {}".format(left, html.escape(self._short(names.get("ours", ""))),
+                                               right, html.escape(self._short(names.get("theirs", ""))))
+        else:
+            title = tr("Nothing to merge: both versions of the project are the same.")
+            details = ""
+        note = tr("Line endings, formatting, attribute order and the save date and author are not counted.")
+        self.same_label.setText("<p style='font-size:large'><b>{}</b></p><p>{}</p><p><i>{}</i></p>".format(
+            html.escape(title), details, html.escape(note)))
+
     @staticmethod
     def _short(name):
         """File name of a path (git hands over long temporary paths); other labels unchanged."""
         name = name or ""
-        return os.path.basename(name) if ("/" in name or "\\" in name) else name
+        return os.path.basename(name) if os.path.isabs(name) else name
 
     def _update_banner(self):
         names = self.session.names
@@ -481,14 +512,15 @@ class ResolverDialog(QtWidgets.QDialog):
             mine_name, cloud_name = self.side_names()
             left, right = names.get("ours", ""), names.get("theirs", "")
             self.banner.setText("<b>{}</b>: {} &nbsp;⇄&nbsp; <b>{}</b>: {}".format(
-                mine_name, self._short(left), cloud_name, self._short(right)))
+                mine_name, html.escape(self._short(left)), cloud_name, html.escape(self._short(right))))
             self.banner.setToolTip("{}: {}\n{}: {}".format(mine_name, left, cloud_name, right))
             return
         mine = names.get("ours") if self.session.mine_side == OURS else names.get("theirs")
         cloud = names.get("theirs") if self.session.mine_side == OURS else names.get("ours")
         output = names.get("output", "")
         text = "<b>{}</b>: {} &nbsp;⇄&nbsp; <b>{}</b>: {} &nbsp;→&nbsp; <b>{}</b>: {}".format(
-            tr("Mine"), self._short(mine), tr("Cloud"), self._short(cloud), tr("Result"), self._short(output))
+            tr("Mine"), html.escape(self._short(mine)), tr("Cloud"), html.escape(self._short(cloud)),
+            tr("Result"), html.escape(self._short(output)))
         self.banner.setToolTip("{}: {}\n{}: {}\n{}: {}".format(tr("Mine"), mine or "", tr("Cloud"), cloud or "",
                                                               tr("Result"), output))
         if self.session.mine_side == THEIRS:

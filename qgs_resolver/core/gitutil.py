@@ -102,6 +102,26 @@ def stage(repo, path, number):
     return lfs_content(data, relpath(repo, path), repo)
 
 
+def commit_label(repo, rev="HEAD"):
+    """"1efde36 «Merge branch …» (author, 05.12.2026 22:52)" for the window, or ``rev`` if git cannot tell."""
+    try:
+        out = run_git(["log", "-1", "--encoding=UTF-8", "--date=format:%d.%m.%Y %H:%M",
+                       "--format=%h%x00%s%x00%an%x00%ad", rev, "--"], cwd=repo, binary=True)
+    except GitError:
+        return rev
+    try:
+        text = out.decode("utf-8")
+    except UnicodeDecodeError:          # a message written by a client in the Windows code page
+        text = out.decode("cp1251", "replace")
+    fields = text.strip().split("\0")
+    if len(fields) != 4 or not fields[0]:
+        return rev
+    sha, subject, author, date = fields
+    if len(subject) > 60:
+        subject = subject[:59] + "…"
+    return "{} «{}» ({}, {})".format(sha, subject, author, date)
+
+
 def in_head(repo, path):
     """True when ``path`` is committed (cheap: the content is not read)."""
     try:

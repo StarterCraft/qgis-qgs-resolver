@@ -297,12 +297,22 @@ def cmd_textconv(args, _settings):
     return EXIT_OK
 
 
+def _incoming_label(repo):
+    """The commit being merged (merge), replayed (rebase) or picked, with its message."""
+    for ref in ("MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD"):
+        label = gitutil.commit_label(repo, ref)
+        if label != ref:
+            branch = gitutil.branch_label(repo, ref) if ref == "MERGE_HEAD" else ""
+            return "{}: {}".format(branch, label) if branch and branch != ref else label
+    return "MERGE_HEAD"
+
+
 def resolve_in_repo(path, settings, parent=None, add=True):
     """Resolve a conflicted project of a repository from the index stages. Returns the exit code."""
     repo = gitutil.repo_root(path)
     if repo is None or not gitutil.is_conflicted(repo, path):
         return None
-    names = {"base": "base", "ours": "HEAD", "theirs": gitutil.branch_label(repo, "MERGE_HEAD") or "MERGE_HEAD",
+    names = {"base": "base", "ours": gitutil.commit_label(repo, "HEAD"), "theirs": _incoming_label(repo),
              "output": path}
     # read from git (and Git LFS) in the background, while the window shows progress
     sources = {key: (lambda number=number: gitutil.stage(repo, path, number) or b"")
@@ -320,7 +330,9 @@ def compare_with_head(path, settings, parent=None):
     repo = gitutil.repo_root(path)
     if not repo or not gitutil.in_head(repo, path):
         return None
-    names = {"ours": "HEAD", "theirs": path, "ours_label": tr("Last commit"), "theirs_label": tr("On disk")}
+    names = {"ours": gitutil.commit_label(repo, "HEAD"), "theirs": path, "ours_label": tr("Last commit"),
+             "theirs_label": tr("On disk"),
+             "same": tr("No differences: the project on disk is the same as in the last commit.")}
     cache = {}
 
     def head():
